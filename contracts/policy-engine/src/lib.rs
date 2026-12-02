@@ -1311,6 +1311,13 @@ impl PolicyEngine {
             .extend_ttl(INSTANCE_TTL_THRESHOLD, INSTANCE_TTL_EXTEND_TO);
     }
 
+    fn load_policy(env: &Env, name: &Symbol) -> Result<Policy, Error> {
+        env.storage()
+            .persistent()
+            .get(&DataKey::Policy(name.clone()))
+            .ok_or(Error::NotInitialized)
+    }
+
     fn require_admin(env: &Env, admin: &Address) -> Result<(), Error> {
         admin.require_auth();
         let stored_admin: Address = env

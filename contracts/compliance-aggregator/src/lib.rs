@@ -932,7 +932,7 @@ impl ComplianceAggregator {
                     };
                     all_passed = all_passed && passed;
                     results.push_back(CheckResult {
-                        check: CheckKind::Allowlist,
+                        check: CheckKind::Jurisdiction,
                         passed,
                         code,
                     });

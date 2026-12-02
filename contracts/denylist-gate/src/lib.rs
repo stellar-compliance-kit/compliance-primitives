@@ -905,7 +905,7 @@ impl DenylistGate {
 
         for address in addresses.iter() {
             Self::remove_entry(&env, &address);
-            DenyRemove { address, by: admin.clone() }.publish(&env);
+            DenyRemove { address, by: caller.clone() }.publish(&env);
         }
         Ok(())
     }
