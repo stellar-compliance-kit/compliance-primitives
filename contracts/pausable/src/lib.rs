@@ -109,7 +109,7 @@
 //! A [`PauserChanged`] event is emitted whenever the pauser is set or cleared.
 #![no_std]
 
-use soroban_sdk::{contractmeta, contracttype, Env, String};
+use soroban_sdk::{contracttype, Address, Env, String, Symbol, symbol_short};
 
 // Embed crate version and repository URL into the WASM custom section so
 // deployed artifacts can be traced back to a release. `contractmeta!` expands
@@ -140,6 +140,14 @@ enum DataKey {
     /// Optional hot key allowed to pause (but not unpause) the contract.
     Pauser,
 }
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PauserChanged {
+    pub pauser: Option<Address>,
+}
+
+const PAUSER_CHANGED: Symbol = symbol_short!("pauser_ch");
 
 ///Feature-level pause scope (#805). A global pause overrides every scope.
 #[contracttype]
@@ -345,6 +353,26 @@ pub fn pause_authorized(env: &Env, caller: &Address, admin: &Address) -> bool {
     } else {
         false
     }
+}
+
+pub fn pause_as_pauser(env: &Env, pauser: &Address) {
+    let stored_pauser = get_pauser(env).expect("pauser not set");
+    if &stored_pauser != pauser {
+        panic!("not authorized");
+    }
+    pauser.require_auth();
+    pause(env);
+}
+
+pub fn unpause_as_pauser(env: &Env, pauser: &Address) {
+    let stored_pauser = get_pauser(env).expect("pauser not set");
+    if &stored_pauser != pauser {
+        panic!("not authorized");
+    }
+    pauser.require_auth();
+    // This is expected to fail or panic if unpause is admin-only.
+    // Based on requirements, pauser cannot unpause.
+    panic!("pauser cannot unpause");
 }
 
 /// Clear the paused flag, returning the contract to the active state.

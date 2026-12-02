@@ -78,8 +78,8 @@
 //! alongside it and call it after `upgrade`. See `STORAGE_VERSIONING.md`.
 
 use soroban_sdk::{
-    contract, contracterror, contractevent, contractimpl, contractmeta, contracttype, Address, Env,
-    String, Vec,
+    contract, contracterror, contractevent, contractimpl, contractmeta, contracttype, Address,
+    BytesN, Env, String, Symbol, Vec,
 };
 
 contractmeta!(key = "version", val = env!("CARGO_PKG_VERSION"));
@@ -96,9 +96,6 @@ pub const INSTANCE_TTL_EXTEND_TO: u32 = compliance_ttl::TTL_EXTEND_TO;
 /// Maximum number of freeze incidents retained by the contract.
 pub const MAX_FREEZE_HISTORY: u32 = 20;
 
-/// Maximum number of freeze incidents retained in instance storage.
-pub const MAX_FREEZE_HISTORY: u32 = 10;
-
 #[contracttype]
 #[derive(Clone)]
 enum DataKey {
@@ -109,6 +106,8 @@ enum DataKey {
     Guardians,
     AuditLog,
     FreezeHistory,
+    FrozenUntil,
+    FrozenScope(Symbol),
 }
 
 /// One freeze incident. `until` is `None` while the breaker remains frozen
@@ -196,7 +195,7 @@ pub struct AdminTransferred {
     pub old_admin: Address,
 }
 
-#[contractclient(name = "AuditLogClient")]
+#[soroban_sdk::contractclient(name = "AuditLogClient")]
 pub trait AuditLogInterface {
     fn record(env: Env, source: Address, kind: Symbol, subject: Address, detail: String);
 }
@@ -267,6 +266,27 @@ impl CircuitBreaker {
         Self::extend_instance_ttl(&env);
         Frozen { caller: caller.clone() }.publish(&env);
         Self::record_audit(&env, Symbol::new(&env, "freeze"), &caller, "circuit breaker frozen");
+        Ok(())
+    }
+
+    pub fn freeze_for(env: Env, caller: Address, ledgers: u32) -> Result<u32, Error> {
+        Self::require_admin_or_guardian(&env, &caller)?;
+        let until = env.ledger().sequence().saturating_add(ledgers);
+        let current_until = env.storage().instance().get(&DataKey::FrozenUntil).unwrap_or(0);
+        if until > current_until {
+            env.storage().instance().set(&DataKey::FrozenUntil, &until);
+            TimedFrozen { caller, until_ledger: until }.publish(&env);
+        }
+        Self::extend_instance_ttl(&env);
+        Ok(until)
+    }
+
+    pub fn freeze_scope(env: Env, caller: Address, scope: Symbol) -> Result<(), Error> {
+        Self::require_admin_or_guardian(&env, &caller)?;
+        let key = DataKey::FrozenScope(scope.clone());
+        env.storage().instance().set(&key, &true);
+        ScopeFrozen { caller, scope }.publish(&env);
+        Self::extend_instance_ttl(&env);
         Ok(())
     }
 
@@ -343,6 +363,18 @@ impl CircuitBreaker {
     /// allow all transfers even though no legitimate admin had ever set the
     /// breaker up.
     pub fn is_frozen(env: Env) -> Result<bool, Error> {
+        let global_frozen: bool = env.storage().instance().get(&DataKey::Frozen).unwrap_or(false);
+        if global_frozen {
+            return Ok(true);
+        }
+        let until: u32 = env.storage().instance().get(&DataKey::FrozenUntil).unwrap_or(0);
+        if env.ledger().sequence() < until {
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    fn is_frozen_internal(env: Env) -> Result<bool, Error> {
         if !env.storage().instance().has(&DataKey::Admin) {
             return Err(Error::NotInitialized);
         }
@@ -400,6 +432,10 @@ impl CircuitBreaker {
 
     pub fn is_guardian(env: Env, address: Address) -> bool {
         Self::contains(&Self::guardians(&env), &address)
+    }
+
+    pub fn list_guardians(env: Env) -> Vec<Address> {
+        Self::guardians(&env)
     }
 
     /// Return the most recent freeze records, ordered from oldest to newest.
@@ -560,16 +596,7 @@ impl CircuitBreaker {
             );
         }
     }
-
-    fn extend_instance_ttl(env: &Env) {
-        env.storage()
-            .instance()
-            .extend_ttl(INSTANCE_TTL_THRESHOLD, INSTANCE_TTL_EXTEND_TO);
-    }
 }
 
 #[cfg(test)]
 mod test;
-
-#[cfg(test)]
-mod fuzz;

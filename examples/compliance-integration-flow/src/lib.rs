@@ -134,13 +134,15 @@ pub fn execute_transfer(
 
     let result = policy.evaluate(from, to);
 
+    let outcome = if result.allowed {
+        symbol_short!("allowed")
+    } else {
+        symbol_short!("blocked")
+    };
+
     audit.record(
         audit_source,
-        if result.allowed {
-            &symbol_short!("allowed")
-        } else {
-            &symbol_short!("blocked")
-        },
+        &outcome,
         to,
         &soroban_sdk::String::from_str(env, "policy evaluation"),
     );

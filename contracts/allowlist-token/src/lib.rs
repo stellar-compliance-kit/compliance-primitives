@@ -395,6 +395,7 @@ pub enum Error {
     MaxBalanceExceeded = 16,
     /// A transfer would add a new holder beyond the configured `MaxHolders`.
     MaxHoldersReached = 17,
+    UpgradeDelayTooShort = 18,
 }
 
 #[contract]
@@ -601,15 +602,7 @@ impl AllowlistToken {
             expiry,
             valid_until_ledger,
         );
-        match soroban_sdk::env::internal::Env::verify_sig_ed25519(
-            &env,
-            pubkey.to_object(),
-            message.to_object(),
-            signature.to_object(),
-        ) {
-            Ok(_) => {}
-            Err(_) => return Err(Error::NotAuthorized),
-        }
+        env.crypto().ed25519_verify(&pubkey, &message, &signature);
         Self::write_allowlist_entry(&env, &address, None, &admin);
         AllowAdd { address, by: admin }.publish(&env);
         Ok(())
@@ -1513,7 +1506,7 @@ impl AllowlistToken {
     /// Leaf hash: `sha256(0x00 || address_strkey)`. The `0x00` prefix keeps
     /// leaves and internal nodes in separate domains.
     fn merkle_leaf_hash(env: &Env, address: &Address) -> BytesN<32> {
-        let address_str = address.to_string().to_string();
+        let address_str = address.to_string();
         let mut preimage = Bytes::from_slice(env, &[0x00]);
         preimage.append(&Bytes::from_slice(env, address_str.as_bytes()));
         env.crypto().sha256(&preimage).to_bytes()
@@ -1663,10 +1656,10 @@ impl AllowlistToken {
     ) -> Bytes {
         let mut message = Bytes::new(env);
         message.append(&Bytes::from_slice(env, b"allowlist-delegated-v2:"));
-        let target_str = target.to_string().to_string();
+        let target_str = target.to_string();
         message.append(&Bytes::from_slice(env, target_str.as_bytes()));
         message.push_back(b':');
-        let action_str = action.to_string().to_string();
+        let action_str = action.to_string();
         message.append(&Bytes::from_slice(env, action_str.as_bytes()));
         message.push_back(b':');
         let nonce_str = alloc::format!("{nonce}");

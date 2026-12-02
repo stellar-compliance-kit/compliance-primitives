@@ -378,9 +378,9 @@ proptest! {
         for (is_add, i) in ops {
             let addr = &pool[i as usize];
             if is_add {
-                client.add_to_allowlist(&admin, addr);
+                client.add_to_allowlist(&admin, addr, &None);
                 let after_first = client.is_allowed(addr);
-                client.add_to_allowlist(&admin, addr);
+                client.add_to_allowlist(&admin, addr, &None);
                 prop_assert_eq!(client.is_allowed(addr), after_first);
                 prop_assert!(after_first);
             } else {

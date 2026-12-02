@@ -205,7 +205,7 @@ impl RwaAggregatorToken {
                 // Surface the aggregator's reason code so operators can tell
                 // *why* the gate denied, not just which gate it was.
                 env.events().publish(
-                    (symbol_short!("compliance"), symbol_short!("denied")),
+                    (symbol_short!("compl"), symbol_short!("denied")),
                     (party.clone(), result.check, result.code),
                 );
                 return Err(match result.check {
