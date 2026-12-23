@@ -298,6 +298,14 @@ pub struct MaxBalanceSet {
     pub limit: Option<i128>,
 }
 
+/// Emitted when `set_clawback_requires_freeze` toggles whether clawback needs a prior freeze.
+#[contractevent]
+pub struct ClawbackRequiresFreezeSet {
+    #[topic]
+    pub admin: Address,
+    pub required: bool,
+}
+
 /// Emitted when `set_allowlist_root` publishes a new proof-mode allowlist root.
 #[contractevent]
 pub struct AllowlistRootSet {
@@ -777,10 +785,16 @@ impl AllowlistToken {
     pub fn set_max_holders(env: Env, admin: Address, max: Option<u32>) -> Result<(), Error> {
         Self::require_admin(&env, &admin)?;
         match max {
-            Some(max) => env.storage().instance().set(&DataKey::MaxHolders, &max),
-            None => env.storage().instance().remove(&DataKey::MaxHolders),
+            Some(0) => Err(Error::InvalidInput),
+            Some(max) => {
+                env.storage().instance().set(&DataKey::MaxHolders, &max);
+                Ok(())
+            }
+            None => {
+                env.storage().instance().remove(&DataKey::MaxHolders);
+                Ok(())
+            }
         }
-        Ok(())
     }
 
     /// Require (`true`) or stop requiring (`false`) that an address be frozen
@@ -794,6 +808,11 @@ impl AllowlistToken {
         env.storage()
             .instance()
             .set(&DataKey::ClawbackRequiresFreeze, &required);
+        ClawbackRequiresFreezeSet {
+            admin: admin.clone(),
+            required,
+        }
+        .publish(&env);
         Ok(())
     }
 

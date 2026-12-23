@@ -1518,3 +1518,25 @@ fn test_get_jurisdiction_expiry_returns_none_for_unexpiring_flag() {
     client.set_jurisdiction(&issuer, &user, &code);
     assert_eq!(client.get_jurisdiction_expiry(&user), None);
 }
+
+
+#[test]
+fn test_set_subdivision_inheritance_emits_event() {
+    let env = Env::default();
+    let (issuer, contract_id, client) = setup(&env);
+
+    client.set_subdivision_inheritance(&issuer, &false);
+    let events = compliance_test_trace::decoded_events(&env);
+    let (_contract_id, topics, data) = events.last().unwrap();
+    compliance_test_trace::assert_val_eq(&env, &topics.get_unchecked(0), &soroban_sdk::Symbol::new(&env, "subdivision_inheritance_set").into_val(&env));
+    compliance_test_trace::assert_val_eq(&env, &topics.get_unchecked(1), &issuer.clone().into_val(&env));
+    compliance_test_trace::assert_val_eq(&env, &data, &false.into_val(&env));
+
+    env.events().all().clear();
+    client.set_subdivision_inheritance(&issuer, &true);
+    let events = compliance_test_trace::decoded_events(&env);
+    let (_contract_id, topics, data) = events.last().unwrap();
+    compliance_test_trace::assert_val_eq(&env, &topics.get_unchecked(0), &soroban_sdk::Symbol::new(&env, "subdivision_inheritance_set").into_val(&env));
+    compliance_test_trace::assert_val_eq(&env, &topics.get_unchecked(1), &issuer.clone().into_val(&env));
+    compliance_test_trace::assert_val_eq(&env, &data, &true.into_val(&env));
+}

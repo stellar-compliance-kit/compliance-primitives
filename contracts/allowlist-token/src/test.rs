@@ -2373,3 +2373,47 @@ fn test_previous_release_wasm_upgrade_preserves_state() {
     client.add_to_allowlist(&admin, &bob, &None);
     assert!(client.is_allowed(&bob));
 }
+
+
+#[test]
+fn test_set_clawback_requires_freeze_emits_event() {
+    let env = Env::default();
+    let (admin, _token_id, contract_id, client) = setup(&env);
+
+    client.set_clawback_requires_freeze(&admin, &true);
+    assert_eq!(
+        env.events().all(),
+        vec![
+            &env,
+            (
+                contract_id.clone(),
+                (Symbol::new(&env, "clawback_requires_freeze_set"), admin.clone()).into_val(&env),
+                Map::<Symbol, Val>::from_array(&env, [(Symbol::new(&env, "required"), true.into_val(&env))]).into_val(&env),
+            ),
+        ]
+    );
+
+    env.events().all().clear();
+    client.set_clawback_requires_freeze(&admin, &false);
+    assert_eq!(
+        env.events().all(),
+        vec![
+            &env,
+            (
+                contract_id.clone(),
+                (Symbol::new(&env, "clawback_requires_freeze_set"), admin.clone()).into_val(&env),
+                Map::<Symbol, Val>::from_array(&env, [(Symbol::new(&env, "required"), false.into_val(&env))]).into_val(&env),
+            ),
+        ]
+    );
+}
+
+#[test]
+fn test_set_max_holders_rejects_zero() {
+    let env = Env::default();
+    let (admin, _token_id, _contract_id, client) = setup(&env);
+
+    let result = client.try_set_max_holders(&admin, &Some(0));
+    assert_eq!(result, Err(Ok(Error::InvalidInput)));
+    assert_eq!(client.get_max_holders(), None);
+}
