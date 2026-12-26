@@ -71,6 +71,9 @@ Do you need to ban specific addresses?
 - Wrapper pattern: sits in front of an existing SEP-41 token
 - Built-in admin: add/remove addresses with simple function calls
 - Moderate overhead (~400 CPU instructions per transfer)
+- Two storage modes: **explicit entries** (per-address `add_to_allowlist`/`remove_from_allowlist`) or **Merkle-root proof mode** (store a single root, callers supply a proof)
+
+**Choosing between explicit entries and Merkle mode**: `allowlist-token` supports both explicit entries and Merkle-root proof mode. Explicit entries are simplest to administer for small, frequently changing lists; Merkle mode scales to large lists with a single on-chain root and cheaper updates. See [allowlist-merkle-vs-explicit.md](./allowlist-merkle-vs-explicit.md) for a full comparison to help you choose.
 
 **Example**: [`allowlist-token-usage`](../examples/allowlist-token-usage) — a walkthrough of deploying and using the allowlist wrapper.
 
@@ -223,6 +226,8 @@ if !passed {
 | **Audit trail** | Single gate | Single gate | Single gate | Two gates | Three gates | One engine |
 | **Policy flexibility** | Low | Low | Low | Low | Low | Very High |
 | **Maturity** | Production | Production | Production | Production | Production | Experimental |
+
+> **Note on allowlist storage**: The "Allowlist Only" and "Full Composition" columns assume `allowlist-token` in explicit-entry mode. `allowlist-token` also supports Merkle-root proof mode, which changes admin complexity and scalability characteristics. See [allowlist-merkle-vs-explicit.md](./allowlist-merkle-vs-explicit.md) for guidance on which mode to pick.
 
 ---
 

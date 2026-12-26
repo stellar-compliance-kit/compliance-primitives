@@ -271,6 +271,27 @@ with a targeted `#[allow(...)]` rather than a global `#![allow(...)]`.
 
 ---
 
+## 7. Entries are near expiry or have already expired
+
+**Symptom:** Issuers report that allowlist/denylist entries are about to expire
+or have already expired, causing unexpected rejections or missing entries.
+
+**Why it happens:**
+
+Entries carry a TTL and must be renewed before they lapse.  The `ttl-policy`
+contract defines the thresholds that decide when an entry is considered
+"near expiry" (eligible for renewal) versus expired, so operators need to
+renew entries while they are still inside the renewal window.
+
+**Fix:**
+
+Follow the renewal procedure in the
+[TTL renewal runbook](./ttl-renewal-runbook.md).  It covers how to read the
+`ttl-policy` thresholds, how to identify entries approaching expiry, and the
+step-by-step renewal operations for issuers.
+
+---
+
 ## Still stuck?
 
 - Run `./scripts/check-workspace-members.sh` to catch membership/path mismatches.

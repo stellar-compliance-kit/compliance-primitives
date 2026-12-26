@@ -5,6 +5,7 @@ gating and jurisdiction checks for RWA and stablecoin issuers, built on
 Soroban.
 
 [![CI](https://github.com/stellar-compliance-kit/compliance-primitives/actions/workflows/ci.yml/badge.svg)](https://github.com/stellar-compliance-kit/compliance-primitives/actions/workflows/ci.yml)
+[![Coverage](https://github.com/stellar-compliance-kit/compliance-primitives/actions/workflows/coverage.yml/badge.svg)](https://github.com/stellar-compliance-kit/compliance-primitives/actions/workflows/coverage.yml)
 
 ## The problem
 
@@ -122,6 +123,12 @@ in one step, see
 [`scripts/deploy-full-stack-testnet.sh`](./scripts/deploy-full-stack-testnet.sh)
 and its walkthrough,
 [`docs/full-stack-testnet-walkthrough.md`](./docs/full-stack-testnet-walkthrough.md).
+
+[`scripts/deploy-all.sh`](./scripts/deploy-all.sh) is idempotent: re-running it
+skips any contract whose deployment is already recorded in
+[`testnet-ids.json`](./testnet-ids.json), so it is safe to run repeatedly after
+adding a new contract or fixing a failed step. Pass `--force` to redeploy
+contracts that are already recorded.
 
 ### Working with a single contract
 

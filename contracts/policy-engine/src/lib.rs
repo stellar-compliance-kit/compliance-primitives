@@ -24,8 +24,15 @@
 //!   `set_circuit_breaker` to manage the policy. Every mutation requires the
 //!   stored admin's auth.
 //! - **Off-chain tooling and auditors** call the read-only views
-//!   (`get_checks`, `get_op`, `get_policy`, `circuit_breaker`) and consume
+//!   (`get_checks`, `get_op`, `get_policy`, `get_circuit_breaker`) and consume
 //!   the `PolicyResult` event stream to reconstruct every decision.
+//!
+//! ## View function naming
+//!
+//! Read-only accessors follow the `get_*` convention (see `CONTRIBUTING.md`):
+//! `get_admin`, `get_check`, `get_checks`, `get_op`, `get_policy`,
+//! `get_policy_version`, `get_circuit_breaker`. Predicate-style views that
+//! answer a yes/no question keep the `is_*` prefix (`is_paused`).
 //!
 //! ## How it composes with the other contracts
 //!
@@ -334,6 +341,10 @@ enum DataKey {
     DefaultPolicy,
     /// Map of policy name -> [`Policy`].
     Policies,
+    /// A named policy stored under a key of its own.
+    Policy(Symbol),
+    /// Ordered list of policy names used for counting and listing.
+    PolicyNames,
     /// Address of the `circuit-breaker` contract to consult, if any. When
     /// set and frozen, evaluation short-circuits to deny.
     CircuitBreaker,
@@ -399,6 +410,18 @@ pub enum Error {
     TooManyPolicies = 14,
     /// Returned by `evaluate_with_amount` when the amount is below zero.
     NegativeAmount = 15,
+    /// Returned by `remove_policy` for the default policy.
+    CannotRemoveDefaultPolicy = 16,
+    /// Returned by `set_max_checks` when the limit is below the policy's
+    /// current number of checks.
+    MaxChecksTooLow = 17,
+}
+
+impl Error {
+    pub const DefaultPolicyCannotBeRemoved: Error = Error::CannotRemoveDefaultPolicy;
+    pub const CannotRemoveDefault: Error = Error::CannotRemoveDefaultPolicy;
+    pub const MaxChecksBelowCurrentChecks: Error = Error::MaxChecksTooLow;
+    pub const MaxChecksBelowCurrent: Error = Error::MaxChecksTooLow;
 }
 
 /// Default maximum number of checks that can be registered in a single
@@ -412,9 +435,8 @@ pub const MAX_CHECKS: u32 = 16;
 pub const MAX_CHECKS_HARD_LIMIT: u32 = 32;
 
 /// Maximum number of named policies (including the default policy) a single
-/// engine may hold. All policies live in one instance-storage map, so an
-/// unbounded count would grow instance storage, and the cost of every call
-/// that loads it, without limit.
+/// engine may hold. Each policy is stored under its own instance-storage key,
+/// while a bounded name list tracks membership and preserves pagination.
 pub const MAX_POLICIES: u32 = 32;
 
 /// Maximum number of policy ids returned by one `list_policies` call.
@@ -422,11 +444,11 @@ pub const MAX_POLICY_PAGE_SIZE: u32 = 20;
 
 /// Extend the contract's instance storage when its remaining TTL drops below
 /// this many ledgers (~7 days at ~5s/ledger).
-pub const INSTANCE_TTL_THRESHOLD: u32 = compliance_ttl::TTL_THRESHOLD;
+pub const INSTANCE_TTL_THRESHOLD: u32 = ttl_policy::TTL_THRESHOLD;
 
 /// Target remaining TTL, in ledgers, after an extension (~90 days at
 /// ~5s/ledger).
-pub const INSTANCE_TTL_EXTEND_TO: u32 = compliance_ttl::TTL_EXTEND_TO;
+pub const INSTANCE_TTL_EXTEND_TO: u32 = ttl_policy::TTL_EXTEND_TO;
 
 /// Outcome of one configured check for a `(from, to)` pair, as reported by
 /// [`PolicyEngine::evaluate_dry_run`].
@@ -518,6 +540,18 @@ pub struct PolicyAdminChanged {
     pub old_admin: Address,
     pub new_admin: Address,
 }
+
+/// Emitted when a policy's maximum check count changes.
+#[contractevent]
+pub struct PolicyMaxChecksChanged {
+    #[topic]
+    pub policy_id: Symbol,
+    pub admin: Address,
+    pub old_max_checks: u32,
+    pub new_max_checks: u32,
+}
+
+pub type MaxChecksChanged = PolicyMaxChecksChanged;
 
 /// Carries information about a failed check. Serializable on-chain, so it can
 /// be embedded in contract events or returned from view calls.
@@ -632,9 +666,12 @@ impl PolicyEngine {
             max_checks: MAX_CHECKS,
             policy_version: 1,
         };
-        let mut policies: Map<Symbol, Policy> = Map::new(&env);
-        policies.set(default_name, policy);
-        env.storage().instance().set(&DataKey::Policies, &policies);
+        env.storage()
+            .instance()
+            .set(&DataKey::Policy(default_name.clone()), &policy);
+        let mut names: Vec<Symbol> = Vec::new(&env);
+        names.push_back(default_name);
+        env.storage().instance().set(&DataKey::PolicyNames, &names);
         if let Some(breaker) = circuit_breaker {
             env.storage()
                 .instance()
@@ -653,21 +690,18 @@ impl PolicyEngine {
         op: CombineOp,
     ) -> Result<(), Error> {
         Self::require_admin(&env, &admin)?;
-        let mut policies: Map<Symbol, Policy> = env
-            .storage()
-            .instance()
-            .get(&DataKey::Policies)
-            .ok_or(Error::NotInitialized)?;
-        if policies.contains_key(name.clone()) {
+        let mut names = Self::load_policy_names(&env)?;
+        if Self::policy_exists(&env, &name)? {
             return Err(Error::PolicyAlreadyExists);
         }
-        if policies.len() >= MAX_POLICIES {
+        if names.len() >= MAX_POLICIES {
             return Err(Error::TooManyPolicies);
         }
         let empty: Vec<CheckKind> = Vec::new(&env);
-        policies.set(
-            name.clone(),
-            Policy {
+        Self::save_policy(
+            &env,
+            &name,
+            &Policy {
                 admin: admin.clone(),
                 op,
                 checks: empty,
@@ -675,7 +709,8 @@ impl PolicyEngine {
                 policy_version: 1,
             },
         );
-        env.storage().instance().set(&DataKey::Policies, &policies);
+        names.push_back(name.clone());
+        env.storage().instance().set(&DataKey::PolicyNames, &names);
         Self::extend_instance_ttl(&env);
         PolicyCreated { policy_id: name, admin }.publish(&env);
         Ok(())
@@ -690,17 +725,11 @@ impl PolicyEngine {
         new_admin: Address,
     ) -> Result<(), Error> {
         Self::require_policy_admin(&env, &name, &admin)?;
-        let mut policies: Map<Symbol, Policy> = env
-            .storage()
-            .instance()
-            .get(&DataKey::Policies)
-            .ok_or(Error::NotInitialized)?;
-        let mut policy = policies.get(name.clone()).ok_or(Error::PolicyNotFound)?;
+        let mut policy = Self::load_policy(&env, &name)?;
         let old_admin = policy.admin;
         policy.admin = new_admin.clone();
         policy.policy_version = policy.policy_version.saturating_add(1);
-        policies.set(name.clone(), policy);
-        env.storage().instance().set(&DataKey::Policies, &policies);
+        Self::save_policy(&env, &name, &policy);
         Self::extend_instance_ttl(&env);
         PolicyAdminChanged { policy_id: name, old_admin, new_admin }.publish(&env);
         Ok(())
@@ -716,18 +745,23 @@ impl PolicyEngine {
             .get(&DataKey::DefaultPolicy)
             .ok_or(Error::NotInitialized)?;
         if name == default_name {
-            return Err(Error::NotAuthorized);
+            return Err(Error::CannotRemoveDefaultPolicy);
         }
-        let mut policies: Map<Symbol, Policy> = env
-            .storage()
-            .instance()
-            .get(&DataKey::Policies)
-            .ok_or(Error::NotInitialized)?;
-        if !policies.contains_key(name.clone()) {
+        if !Self::policy_exists(&env, &name)? {
             return Err(Error::PolicyNotFound);
         }
-        policies.remove(name.clone());
-        env.storage().instance().set(&DataKey::Policies, &policies);
+        env.storage().instance().remove(&DataKey::Policy(name.clone()));
+        let mut names = Self::load_policy_names(&env)?;
+        env.storage().instance().remove(&DataKey::Policies);
+        let mut i = 0;
+        while i < names.len() {
+            if names.get(i).unwrap() == name {
+                names.remove(i);
+                break;
+            }
+            i += 1;
+        }
+        env.storage().instance().set(&DataKey::PolicyNames, &names);
         Self::extend_instance_ttl(&env);
         PolicyRemoved { policy_id: name, admin }.publish(&env);
         Ok(())
@@ -746,17 +780,22 @@ impl PolicyEngine {
         if max_checks > MAX_CHECKS_HARD_LIMIT {
             return Err(Error::MaxChecksTooHigh);
         }
-        let mut policies: Map<Symbol, Policy> = env
-            .storage()
-            .instance()
-            .get(&DataKey::Policies)
-            .ok_or(Error::NotInitialized)?;
-        let mut policy = policies.get(name.clone()).ok_or(Error::PolicyNotFound)?;
+        let mut policy = Self::load_policy(&env, &name)?;
+        if max_checks < policy.checks.len() {
+            return Err(Error::MaxChecksTooLow);
+        }
+        let old_max_checks = policy.max_checks;
         policy.max_checks = max_checks;
         policy.policy_version = policy.policy_version.saturating_add(1);
-        policies.set(name, policy);
-        env.storage().instance().set(&DataKey::Policies, &policies);
+        Self::save_policy(&env, &name, &policy);
         Self::extend_instance_ttl(&env);
+        PolicyMaxChecksChanged {
+            policy_id: name,
+            admin,
+            old_max_checks,
+            new_max_checks: max_checks,
+        }
+        .publish(&env);
         Ok(())
     }
 
@@ -798,7 +837,7 @@ impl PolicyEngine {
     }
 
     /// Returns the currently registered `circuit-breaker` address, if any.
-    pub fn circuit_breaker(env: Env) -> Option<Address> {
+    pub fn get_circuit_breaker(env: Env) -> Option<Address> {
         env.storage().instance().get(&DataKey::CircuitBreaker)
     }
 
@@ -814,7 +853,7 @@ impl PolicyEngine {
         let state = UpgradeState {
             new_wasm,
             activated_at: u64::from(env.ledger().sequence())
-                .saturating_add(delay_ledgers as u64),
+                .saturating_add(u64::from(delay_ledgers)),
         };
         env.storage().instance().set(&DataKey::PendingUpgrade, &state);
         Self::extend_instance_ttl(&env);
@@ -871,19 +910,13 @@ impl PolicyEngine {
     ) -> Result<(), Error> {
         compliance_pausable::require_not_paused_or(&env, Error::ContractPaused)?;
         Self::require_policy_admin(&env, &name, &admin)?;
-        let mut policies: Map<Symbol, Policy> = env
-            .storage()
-            .instance()
-            .get(&DataKey::Policies)
-            .ok_or(Error::NotInitialized)?;
-        let mut policy = policies.get(name.clone()).ok_or(Error::PolicyNotFound)?;
+        let mut policy = Self::load_policy(&env, &name)?;
         if policy.checks.len() >= policy.max_checks {
             return Err(Error::MaxDepthExceeded);
         }
         policy.checks.push_back(check);
         policy.policy_version = policy.policy_version.saturating_add(1);
-        policies.set(name, policy);
-        env.storage().instance().set(&DataKey::Policies, &policies);
+        Self::save_policy(&env, &name, &policy);
         Self::extend_instance_ttl(&env);
         Ok(())
     }
@@ -905,19 +938,13 @@ impl PolicyEngine {
     ) -> Result<(), Error> {
         compliance_pausable::require_not_paused_or(&env, Error::ContractPaused)?;
         Self::require_policy_admin(&env, &name, &admin)?;
-        let mut policies: Map<Symbol, Policy> = env
-            .storage()
-            .instance()
-            .get(&DataKey::Policies)
-            .ok_or(Error::NotInitialized)?;
-        let mut policy = policies.get(name.clone()).ok_or(Error::PolicyNotFound)?;
+        let mut policy = Self::load_policy(&env, &name)?;
         if index >= policy.checks.len() {
             return Err(Error::IndexOutOfBounds);
         }
         policy.checks.remove(index);
         policy.policy_version = policy.policy_version.saturating_add(1);
-        policies.set(name, policy);
-        env.storage().instance().set(&DataKey::Policies, &policies);
+        Self::save_policy(&env, &name, &policy);
         Self::extend_instance_ttl(&env);
         Ok(())
     }
@@ -950,23 +977,17 @@ impl PolicyEngine {
         if i == j {
             return Ok(());
         }
-        let mut policies: Map<Symbol, Policy> = env
-            .storage()
-            .instance()
-            .get(&DataKey::Policies)
-            .ok_or(Error::NotInitialized)?;
-        let mut policy = policies.get(name.clone()).ok_or(Error::PolicyNotFound)?;
+        let mut policy = Self::load_policy(&env, &name)?;
         let len = policy.checks.len();
         if i >= len || j >= len {
             return Err(Error::IndexOutOfBounds);
         }
-        let check_i = policy.checks.get(i).unwrap();
-        let check_j = policy.checks.get(j).unwrap();
+        let check_i = policy.checks.get(i).ok_or(Error::IndexOutOfBounds)?;
+        let check_j = policy.checks.get(j).ok_or(Error::IndexOutOfBounds)?;
         policy.checks.set(i, check_j);
         policy.checks.set(j, check_i);
         policy.policy_version = policy.policy_version.saturating_add(1);
-        policies.set(name, policy);
-        env.storage().instance().set(&DataKey::Policies, &policies);
+        Self::save_policy(&env, &name, &policy);
         Ok(())
     }
 
@@ -985,16 +1006,10 @@ impl PolicyEngine {
     ) -> Result<(), Error> {
         compliance_pausable::require_not_paused_or(&env, Error::ContractPaused)?;
         Self::require_policy_admin(&env, &name, &admin)?;
-        let mut policies: Map<Symbol, Policy> = env
-            .storage()
-            .instance()
-            .get(&DataKey::Policies)
-            .ok_or(Error::NotInitialized)?;
-        let mut policy = policies.get(name.clone()).ok_or(Error::PolicyNotFound)?;
+        let mut policy = Self::load_policy(&env, &name)?;
         policy.checks = Vec::new(&env);
         policy.policy_version = policy.policy_version.saturating_add(1);
-        policies.set(name, policy);
-        env.storage().instance().set(&DataKey::Policies, &policies);
+        Self::save_policy(&env, &name, &policy);
         Ok(())
     }
 
@@ -1019,6 +1034,7 @@ impl PolicyEngine {
     ///     panic!("transfer blocked by policy");
     /// }
     /// ```
+    #[must_use]
     pub fn evaluate(env: Env, from: Address, to: Address) -> Result<bool, Error> {
         let name = Self::default_policy_name(&env)?;
         let policy = Self::load_policy(&env, &name)?;
@@ -1028,6 +1044,7 @@ impl PolicyEngine {
 
     /// Like `evaluate`, but for the named policy `name`. Returns
     /// `Err(Error::PolicyNotFound)` if no such policy exists.
+    #[must_use]
     pub fn evaluate_policy(
         env: Env,
         name: Symbol,
@@ -1046,6 +1063,7 @@ impl PolicyEngine {
     ///
     /// No current [`CheckKind`] is amount-aware, so a valid amount does not
     /// change the decision: the result is the same as `evaluate_policy`.
+    #[must_use]
     pub fn evaluate_with_amount(
         env: Env,
         name: Symbol,
@@ -1062,6 +1080,7 @@ impl PolicyEngine {
     /// Evaluate the current policy for multiple address pairs (transfers) in a single call.
     ///
     /// Returns a `Vec<bool>` containing the pass/fail status for each pair in the same order.
+    #[must_use]
     pub fn batch_evaluate(env: Env, pairs: Vec<AddressPair>) -> Result<Vec<bool>, Error> {
         let name = Self::default_policy_name(&env)?;
         let policy = Self::load_policy(&env, &name)?;
@@ -1092,6 +1111,7 @@ impl PolicyEngine {
     /// short-circuit (if configured) is still respected and produces
     /// `Ok((false, None))` — no index is surfaced in that case because the
     /// freeze is a system-wide condition rather than a per-check failure.
+    #[must_use]
     pub fn evaluate_verbose(
         env: Env,
         from: Address,
@@ -1104,6 +1124,7 @@ impl PolicyEngine {
     }
 
     /// Like `evaluate_verbose`, but against the named policy `name`.
+    #[must_use]
     pub fn evaluate_policy_verbose(
         env: Env,
         name: Symbol,
@@ -1125,6 +1146,7 @@ impl PolicyEngine {
     ///
     /// Each check still makes its usual cross-contract call to the contract it
     /// targets. The read-only guarantee covers this contract only.
+    #[must_use]
     pub fn evaluate_dry_run(env: Env, from: Address, to: Address) -> Result<DryRunResult, Error> {
         let name = Self::default_policy_name(&env)?;
         let policy = Self::load_policy(&env, &name)?;
@@ -1142,7 +1164,7 @@ impl PolicyEngine {
         let mut all_pass = true;
         let mut any_pass = false;
         for i in 0..checks.len() {
-            let check = checks.get(i).unwrap();
+            let check = checks.get(i).ok_or(Error::CheckIndexOutOfRange)?;
             Self::verify_check_interface(&env, &check)?;
             let from_passed = Self::run_check(&env, &check, &from).allowed;
             let to_passed = Self::run_check(&env, &check, &to).allowed;
@@ -1189,7 +1211,7 @@ impl PolicyEngine {
         // Verify every configured check speaks the expected interface
         // version before we call any of them.
         for i in 0..checks.len() {
-            let check = checks.get(i).unwrap();
+            let check = checks.get(i).ok_or(Error::CheckIndexOutOfRange)?;
             Self::verify_check_interface(env, &check)?;
         }
 
@@ -1215,7 +1237,7 @@ impl PolicyEngine {
             CombineOp::All => {
                 let mut result = (true, None, Symbol::new(env, "OK"));
                 for i in 0..checks.len() {
-                    let check = checks.get(i).unwrap();
+                    let check = checks.get(i).ok_or(Error::CheckIndexOutOfRange)?;
                     let from_res = Self::run_check(env, &check, from);
                     let to_res = Self::run_check(env, &check, to);
                     if !from_res.allowed || !to_res.allowed {
@@ -1246,7 +1268,7 @@ impl PolicyEngine {
                     let mut any_pass = false;
                     let mut last_code = Symbol::new(env, "AllFailed");
                     for i in 0..checks.len() {
-                        let check = checks.get(i).unwrap();
+                        let check = checks.get(i).ok_or(Error::CheckIndexOutOfRange)?;
                         let from_res = Self::run_check(env, &check, from);
                         let to_res = Self::run_check(env, &check, to);
                         if from_res.allowed && to_res.allowed {
@@ -1300,6 +1322,7 @@ impl PolicyEngine {
     /// UI), because it avoids deserializing and returning the entire
     /// `Vec<CheckKind>` — especially important as the list grows toward
     /// `MAX_CHECKS`.
+    #[must_use]
     pub fn get_check(env: Env, index: u32) -> Result<CheckKind, Error> {
         let name = Self::default_policy_name(&env)?;
         let policy = Self::load_policy(&env, &name)?;
@@ -1312,6 +1335,7 @@ impl PolicyEngine {
     /// Useful for off-chain tooling, UIs, and other contracts that need to
     /// verify who controls this policy-engine instance without having to
     /// replay the initialization transaction.
+    #[must_use]
     pub fn get_admin(env: Env) -> Result<Address, Error> {
         env.storage()
             .instance()
@@ -1331,6 +1355,7 @@ impl PolicyEngine {
     }
 
     /// Returns the current combination operator of the default policy.
+    #[must_use]
     pub fn get_op(env: Env) -> Result<CombineOp, Error> {
         let name = Self::default_policy_name(&env)?;
         let policy = Self::load_policy(&env, &name)?;
@@ -1351,6 +1376,7 @@ impl PolicyEngine {
     ///
     /// Returns `Err(Error::NotInitialized)` if the contract has not yet been
     /// initialized.
+    #[must_use]
     pub fn get_policy(env: Env, name: Symbol) -> Result<PolicyNode, Error> {
         let policy = Self::load_policy(&env, &name)?;
         Ok(PolicyNode {
@@ -1369,14 +1395,13 @@ impl PolicyEngine {
     /// removing policies between calls can shift positions.
     pub fn list_policies(env: Env, start: u32, limit: u32) -> Vec<Symbol> {
         let mut page = Vec::new(&env);
-        let policies: Option<Map<Symbol, Policy>> =
-            env.storage().instance().get(&DataKey::Policies);
-        if let Some(policies) = policies {
-            let ids = policies.keys();
-            let end = ids.len().min(start.saturating_add(limit.min(MAX_POLICY_PAGE_SIZE)));
-            for i in start..end {
-                page.push_back(ids.get(i).unwrap());
-            }
+        let ids = match Self::load_policy_names(&env) {
+            Ok(ids) => ids,
+            Err(_) => Vec::new(&env),
+        };
+        let end = ids.len().min(start.saturating_add(limit.min(MAX_POLICY_PAGE_SIZE)));
+        for i in start..end {
+            page.push_back(ids.get(i).unwrap());
         }
         page
     }
@@ -1404,6 +1429,7 @@ impl PolicyEngine {
     /// denylist entry) are not reflected either, so the version is safe for
     /// caching policy configuration but not evaluation results. Removing and
     /// recreating a policy under the same name resets its version to 1.
+    #[must_use]
     pub fn get_policy_version(env: Env, name: Symbol) -> Result<u32, Error> {
         let policy = Self::load_policy(&env, &name)?;
         Ok(policy.policy_version)
@@ -1494,12 +1520,95 @@ impl PolicyEngine {
     }
 
     fn load_policy(env: &Env, name: &Symbol) -> Result<Policy, Error> {
-        let policies: Map<Symbol, Policy> = env
+        if let Some(policy) = env
             .storage()
             .instance()
-            .get(&DataKey::Policies)
-            .ok_or(Error::NotInitialized)?;
-        policies.get(name.clone()).ok_or(Error::PolicyNotFound)
+            .get::<DataKey, Policy>(&DataKey::Policy(name.clone()))
+        {
+            return Ok(policy);
+        }
+
+        // Read legacy instance state once for upgrade compatibility.
+        if let Some(policies) = env
+            .storage()
+            .instance()
+            .get::<DataKey, Map<Symbol, Policy>>(&DataKey::Policies)
+        {
+            if let Some(policy) = policies.get(name.clone()) {
+                env.storage()
+                    .instance()
+                    .set(&DataKey::Policy(name.clone()), &policy);
+                return Ok(policy);
+            }
+        }
+
+        if env.storage().instance().has(&DataKey::Admin) {
+            Err(Error::PolicyNotFound)
+        } else {
+            Err(Error::NotInitialized)
+        }
+    }
+
+    fn save_policy(env: &Env, name: &Symbol, policy: &Policy) {
+        env.storage()
+            .instance()
+            .set(&DataKey::Policy(name.clone()), policy);
+    }
+
+    fn policy_exists(env: &Env, name: &Symbol) -> Result<bool, Error> {
+        if env
+            .storage()
+            .instance()
+            .has(&DataKey::Policy(name.clone()))
+        {
+            return Ok(true);
+        }
+        if let Some(policies) = env
+            .storage()
+            .instance()
+            .get::<DataKey, Map<Symbol, Policy>>(&DataKey::Policies)
+        {
+            return Ok(policies.contains_key(name.clone()));
+        }
+        if env.storage().instance().has(&DataKey::Admin) {
+            Ok(false)
+        } else {
+            Err(Error::NotInitialized)
+        }
+    }
+
+    fn load_policy_names(env: &Env) -> Result<Vec<Symbol>, Error> {
+        if let Some(names) = env
+            .storage()
+            .instance()
+            .get::<DataKey, Vec<Symbol>>(&DataKey::PolicyNames)
+        {
+            return Ok(names);
+        }
+
+        let policies: Option<Map<Symbol, Policy>> = env
+            .storage()
+            .instance()
+            .get(&DataKey::Policies);
+        if let Some(policies) = policies {
+            let names = policies.keys();
+            for i in 0..names.len() {
+                let policy_name = names.get(i).unwrap();
+                if let Some(policy) = policies.get(policy_name.clone()) {
+                    env.storage()
+                        .instance()
+                        .set(&DataKey::Policy(policy_name), &policy);
+                }
+            }
+            env.storage().instance().set(&DataKey::PolicyNames, &names);
+            return Ok(names);
+        }
+
+        if env.storage().instance().has(&DataKey::Admin) {
+            Ok(Vec::new(env))
+        } else {
+            Err(Error::NotInitialized)
+        }
     }
 
     /// Requires auth from the policy's own admin or the contract admin.

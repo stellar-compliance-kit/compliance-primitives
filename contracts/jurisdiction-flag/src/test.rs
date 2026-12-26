@@ -1058,6 +1058,49 @@ fn test_upgrade_timelock_requires_issuer_and_can_be_cancelled() {
 }
 
 #[test]
+fn test_all_upgrade_entry_points_reject_non_admin_callers() {
+    let env = Env::default();
+    let (issuer, _contract_id, client) = setup(&env);
+    let impostor = Address::generate(&env);
+    let wasm_hash = BytesN::from_array(&env, &[1; 32]);
+
+    // A pending upgrade exists so commit_upgrade would otherwise be reachable.
+    client.propose_upgrade(&issuer, &wasm_hash, &MIN_UPGRADE_DELAY_LEDGERS);
+    env.ledger()
+        .set_sequence_number(env.ledger().sequence() + MIN_UPGRADE_DELAY_LEDGERS);
+
+    assert_eq!(
+        client.try_propose_upgrade(&impostor, &wasm_hash, &MIN_UPGRADE_DELAY_LEDGERS),
+        Err(Ok(Error::NotAuthorized))
+    );
+    assert_eq!(
+        client.try_commit_upgrade(&impostor),
+        Err(Ok(Error::NotAuthorized))
+    );
+    assert_eq!(
+        client.try_cancel_upgrade(&impostor),
+        Err(Ok(Error::NotAuthorized))
+    );
+
+    // The pending upgrade is untouched and the real issuer can still cancel it.
+    client.cancel_upgrade(&issuer);
+    assert_eq!(client.try_commit_upgrade(&issuer), Err(Ok(Error::UpgradeNotReady)));
+}
+
+#[test]
+fn test_initialize_rejects_reinitialization() {
+    let env = Env::default();
+    let (issuer, _contract_id, client) = setup(&env);
+    let attacker = Address::generate(&env);
+
+    assert_eq!(
+        client.try_initialize(&attacker),
+        Err(Ok(Error::AlreadyInitialized))
+    );
+    assert_eq!(client.get_issuer(), issuer);
+}
+
+#[test]
 fn test_transfer_issuer_emergency_rotation_clears_pending_proposal() {
     let env = Env::default();
     let (issuer, _contract_id, client) = setup(&env);
@@ -1424,6 +1467,61 @@ fn test_set_jurisdiction_cooldown_is_issuer_only() {
         client.try_set_subdivision_inheritance(&other, &false),
         Err(Ok(Error::NotAuthorized))
     );
+}
+
+#[test]
+fn test_set_jurisdiction_cooldown_emits_event() {
+    use soroban_sdk::IntoVal;
+    let env = Env::default();
+    let (issuer, _contract_id, client) = setup(&env);
+
+    client.set_jurisdiction_cooldown(&issuer, &42);
+
+    let events = compliance_test_trace::decoded_events(&env);
+    let (_contract_id, topics, _data) = events.last().unwrap();
+    compliance_test_trace::assert_val_eq(
+        &env,
+        &topics.get_unchecked(0),
+        &soroban_sdk::Symbol::new(&env, "cooldown_set").into_val(&env),
+    );
+    compliance_test_trace::assert_val_eq(
+        &env,
+        &topics.get_unchecked(1),
+        &issuer.clone().into_val(&env),
+    );
+    compliance_test_trace::assert_val_eq(
+        &env,
+        &topics.get_unchecked(2),
+        &42u32.into_val(&env),
+    );
+}
+
+#[test]
+fn test_subdivision_inheritance_matches_parent_codes() {
+    let env = Env::default();
+    let (issuer, _contract_id, client) = setup(&env);
+    let alice = Address::generate(&env);
+    client.set_jurisdiction(&issuer, &alice, &s(&env, "US-CA"));
+
+    let us = vec![&env, s(&env, "US")];
+    let ca_state = vec![&env, s(&env, "US-CA")];
+    let ny_state = vec![&env, s(&env, "US-NY")];
+
+    // Inheritance on (default): a permitted parent code permits its subdivisions.
+    assert!(client.get_subdivision_inheritance());
+    assert!(client.is_permitted_jurisdiction(&alice, &us));
+    assert!(client.is_permitted_jurisdiction(&alice, &ca_state));
+    assert!(!client.is_permitted_jurisdiction(&alice, &ny_state));
+
+    // Inheritance off: the parent code alone no longer permits the subdivision.
+    client.set_subdivision_inheritance(&issuer, &false);
+    assert!(!client.get_subdivision_inheritance());
+    assert!(!client.is_permitted_jurisdiction(&alice, &us));
+    assert!(client.is_permitted_jurisdiction(&alice, &ca_state));
+
+    // Re-enabling restores parent-code inheritance.
+    client.set_subdivision_inheritance(&issuer, &true);
+    assert!(client.is_permitted_jurisdiction(&alice, &us));
 }
 
 fn s(env: &Env, v: &str) -> String {

@@ -88,11 +88,11 @@ contractmeta!(key = "source", val = env!("CARGO_PKG_REPOSITORY"));
 
 /// Extend the contract's instance storage when its remaining TTL drops below
 /// this many ledgers (~7 days at ~5s/ledger).
-pub const INSTANCE_TTL_THRESHOLD: u32 = compliance_ttl::TTL_THRESHOLD;
+pub const INSTANCE_TTL_THRESHOLD: u32 = ttl_policy::TTL_THRESHOLD;
 
 /// Target remaining TTL, in ledgers, after an extension (~90 days at
 /// ~5s/ledger).
-pub const INSTANCE_TTL_EXTEND_TO: u32 = compliance_ttl::TTL_EXTEND_TO;
+pub const INSTANCE_TTL_EXTEND_TO: u32 = ttl_policy::TTL_EXTEND_TO;
 
 /// Maximum number of guardians that may be configured. Bounds the cost of
 /// `remove_guardian` and `is_guardian`, which iterate the guardian list.
@@ -399,6 +399,7 @@ impl CircuitBreaker {
     /// Returns `Ok(true)` if `scope` is frozen, either directly via
     /// `freeze_scope` or because the global freeze (permanent or timed) is
     /// active. Returns `Err(Error::NotInitialized)` before `initialize`.
+    #[must_use]
     pub fn is_frozen_scope(env: Env, scope: Symbol) -> Result<bool, Error> {
         if Self::is_frozen(env.clone())? {
             return Ok(true);
@@ -413,6 +414,7 @@ impl CircuitBreaker {
     /// Returns every scope frozen via `freeze_scope`, in the order they were
     /// frozen. A global freeze covers all scopes but is not reflected here;
     /// check `is_frozen` for that.
+    #[must_use]
     pub fn list_frozen_scopes(env: Env) -> Vec<Symbol> {
         Self::frozen_scopes(&env)
     }
@@ -451,6 +453,7 @@ impl CircuitBreaker {
     /// but uninitialized contract would see `is_frozen == false` and happily
     /// allow all transfers even though no legitimate admin had ever set the
     /// breaker up.
+    #[must_use]
     pub fn is_frozen(env: Env) -> Result<bool, Error> {
         if !env.storage().instance().has(&DataKey::Admin) {
             return Err(Error::NotInitialized);
@@ -464,6 +467,7 @@ impl CircuitBreaker {
     ///
     /// Returns `Err(Error::NotInitialized)` if the contract has never been
     /// initialized.
+    #[must_use]
     pub fn frozen_since(env: Env) -> Result<Option<u32>, Error> {
         if !env.storage().instance().has(&DataKey::Admin) {
             return Err(Error::NotInitialized);
@@ -489,6 +493,7 @@ impl CircuitBreaker {
     /// already lapsed, or if an untimed `freeze` is active, since that one
     /// only ends with `unfreeze`. Returns `Err(Error::NotInitialized)` before
     /// `initialize`.
+    #[must_use]
     pub fn frozen_until(env: Env) -> Result<Option<u64>, Error> {
         if !env.storage().instance().has(&DataKey::Admin) {
             return Err(Error::NotInitialized);
@@ -503,6 +508,7 @@ impl CircuitBreaker {
 
     /// Returns the current admin address, or `Err(Error::NotInitialized)` if
     /// the contract has not yet been initialized.
+    #[must_use]
     pub fn get_admin(env: Env) -> Result<Address, Error> {
         env.storage().instance().get(&DataKey::Admin).ok_or(Error::NotInitialized)
     }
@@ -530,6 +536,7 @@ impl CircuitBreaker {
     }
 
     /// Returns `true` while config writes are paused. Unrelated to `is_frozen`.
+    #[must_use]
     pub fn is_paused(env: Env) -> bool {
         compliance_pausable::is_paused(&env)
     }
@@ -579,11 +586,14 @@ impl CircuitBreaker {
         Ok(())
     }
 
+    /// Returns `true` if `address` is a configured guardian.
+    #[must_use]
     pub fn is_guardian(env: Env, address: Address) -> bool {
         Self::contains(&Self::guardians(&env), &address)
     }
 
     /// Returns every configured guardian, in insertion order.
+    #[must_use]
     pub fn list_guardians(env: Env) -> Vec<Address> {
         Self::guardians(&env)
     }
@@ -591,6 +601,7 @@ impl CircuitBreaker {
     /// Return the most recent freeze records, ordered from oldest to newest.
     /// At most `MAX_FREEZE_HISTORY` records are retained; `limit` selects the
     /// newest records from that bounded history.
+    #[must_use]
     pub fn freeze_history(env: Env, limit: u32) -> Vec<FreezeRecord> {
         let history: Vec<FreezeRecord> =
             env.storage().instance().get(&DataKey::FreezeHistory).unwrap_or_else(|| Vec::new(&env));
@@ -693,6 +704,7 @@ impl CircuitBreaker {
     }
 
     /// Return the pending upgrade and its activation ledger, if one exists.
+    #[must_use]
     pub fn get_pending_upgrade(env: Env) -> Option<UpgradeState> {
         env.storage().instance().get(&DataKey::PendingUpgrade)
     }
@@ -711,17 +723,20 @@ impl CircuitBreaker {
 
     /// Returns the pending admin address if one has been proposed and
     /// not yet cancelled or accepted.
+    #[must_use]
     pub fn get_pending_admin(env: Env) -> Option<Address> {
         env.storage().instance().get(&DataKey::PendingAdmin)
     }
 
     /// Returns metadata about this contract instance, including version and
     /// admin address.
+    #[must_use]
     pub fn metadata(env: Env) -> Result<Metadata, Error> {
         let admin: Address = env.storage().instance().get(&DataKey::Admin).ok_or(Error::NotInitialized)?;
         Ok(Metadata { version: String::from_str(&env, env!("CARGO_PKG_VERSION")), admin })
     }
 
+    #[must_use]
     fn timed_freeze_active(env: &Env) -> bool {
         let until: u32 = env
             .storage()
@@ -731,14 +746,17 @@ impl CircuitBreaker {
         env.ledger().sequence() < until
     }
 
+    #[must_use]
     fn frozen_scopes(env: &Env) -> Vec<Symbol> {
         env.storage().instance().get(&DataKey::FrozenScopes).unwrap_or_else(|| Vec::new(env))
     }
 
+    #[must_use]
     fn guardians(env: &Env) -> Vec<Address> {
         env.storage().instance().get(&DataKey::Guardians).unwrap_or_else(|| Vec::new(env))
     }
 
+    #[must_use]
     fn contains(guardians: &Vec<Address>, address: &Address) -> bool {
         guardians.iter().any(|g| g == *address)
     }

@@ -50,3 +50,10 @@ return `true`, build and submit the transfer as usual.
 
 See [Wallet integration](../wallet-integration.md) for a full guide with code
 samples using the generated bindings.
+
+## Related documentation
+
+- [ADR-002: Compliance-officer role](../adr/ADR-002-compliance-officer-role.md) —
+  the design of the compliance-officer role and its limits.
+- [TTL renewal runbook](../ttl-renewal-runbook.md) — recommended operations for
+  issuers to keep allowlist and denylist entries live.

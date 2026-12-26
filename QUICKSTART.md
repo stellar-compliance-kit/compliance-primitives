@@ -75,9 +75,53 @@ For a full RWA stack (all three primitives initialized together):
 ./scripts/deploy-rwa-testnet.sh
 ```
 
+To deploy every contract in one go, use `scripts/deploy-all.sh`. It is idempotent: re-running it skips any contract that is already deployed and recorded in `testnet-ids.json`, so you can safely run it again after adding a new contract or resuming an interrupted deployment. Pass `--force` to redeploy contracts even if they already have a recorded ID:
+
+```sh
+./scripts/deploy-all.sh
+
+# Redeploy everything, ignoring existing entries in testnet-ids.json
+./scripts/deploy-all.sh --force
+```
+
 See `examples/testnet.env.example` for additional configuration options (network choice, source identity, etc.).
 
-## 6. Explore in the web playground
+## 6. Use the compliance CLI
+
+[`tools/compliance-cli`](./tools/compliance-cli) wraps the common `stellar contract invoke` calls for allowlist, denylist, jurisdiction, freeze, and pause admin flows, so you don't have to hand-write the arguments each time.
+
+Configure it by copying the example env file and filling in your contract IDs, Stellar identity, and network:
+
+```sh
+cp tools/compliance-cli.env.example compliance-cli.env
+# Edit compliance-cli.env: set contract IDs, STELLAR_SOURCE, and network
+```
+
+Then run commands against your deployed contracts:
+
+```sh
+# Allowlist admin
+node tools/compliance-cli allowlist add GUSER
+
+# Denylist admin
+node tools/compliance-cli denylist add GUSER
+
+# Jurisdiction rules
+node tools/compliance-cli jurisdiction set GUSER US
+
+# Freeze / pause flows
+node tools/compliance-cli freeze GUSER
+node tools/compliance-cli pause
+```
+
+Useful flags:
+
+- `--dry-run` — print the underlying `stellar contract invoke` command without submitting it.
+- `--config <path>` — point at a different env file (defaults to `compliance-cli.env`).
+
+For the full command reference, see [`tools/compliance-cli.md`](./tools/compliance-cli.md).
+
+## 7. Explore in the web playground
 
 Once a contract is deployed to testnet, explore it interactively:
 
@@ -90,7 +134,7 @@ Once a contract is deployed to testnet, explore it interactively:
 
 2. Enter the testnet contract ID from step 5 and interact with its functions in real time.
 
-## 7. Explore the examples
+## 8. Explore the examples
 
 Each example demonstrates a specific pattern:
 
@@ -101,7 +145,7 @@ Each example demonstrates a specific pattern:
 
 For a detailed testnet walkthrough of the RWA token, see [`examples/rwa-token/TESTNET.md`](./examples/rwa-token/TESTNET.md).
 
-## 8. Next steps
+## 9. Next steps
 
 - **Read the architecture overview** in [README.md](./README.md)
 - **Understand the design** of each contract in the top-level comments of its `src/lib.rs`
@@ -129,5 +173,6 @@ Verify the local server is running (`python3 -m http.server --directory web`) an
 - **`contracts/`** — the three core compliance primitives
 - **`examples/`** — reference implementations and integration patterns
 - **`scripts/`** — deployment and documentation generation tools
+- **`tools/`** — the compliance CLI and its configuration example
 - **`web/`** — the interactive playground (HTML + JS)
 - **`docs/`** — architecture, migration, and interface specs

@@ -22,7 +22,9 @@
 </head>
 <body>
 
-<nav>
+<a class="skip-link" href="#main-content">Skip to main content</a>
+
+<nav aria-label="Primary">
   <div class="wrap">
     <a class="brand" href="#top">compliance-primitives</a>
     <div class="nav-actions">
@@ -30,11 +32,14 @@
         <a href="#contracts">Contracts</a>
         <a href="#comparison">Comparison</a>
         <a href="#contract-lookup">Lookup</a>
+        <a href="#composition-builder">Builder</a>
         <a href="#architecture">Architecture</a>
         <a href="architecture.html">Diagram</a>
         <a href="changelog.html">Changelog</a>
         <a href="#quick-start">Quick start</a>
         <a href="interfaces.html">Interfaces</a>
+        <a href="events.html">Events</a>
+        <a href="errors.html">Errors</a>
         <a href="playground.html">Playground</a>
         <a href="status.html">Status</a>
         <a href="https://github.com/stellar-compliance-kit/compliance-primitives">GitHub</a>
@@ -45,7 +50,7 @@
   </div>
 </nav>
 
-<main>
+<main id="main-content" tabindex="-1">
 <header class="hero" id="top">
   <div class="wrap">
     <span class="badge">Soroban &middot; Stellar</span>
@@ -250,6 +255,70 @@
     <p class="cmp-legend">
       ✓ = supported &nbsp;|&nbsp; — = not applicable / not present
     </p>
+  </div>
+</section>
+
+<section id="composition-builder">
+  <div class="wrap">
+    <h2>Composition builder</h2>
+    <p>
+      Pick the primitives your token needs and get a starter
+      <code>policy-engine</code> config snippet you can paste into your project
+      and adapt. Nothing is deployed or sent anywhere &mdash; the snippet is
+      generated in your browser.
+    </p>
+    <form id="builder-form" class="builder-form" novalidate>
+      <fieldset class="builder-fieldset">
+        <legend>Compliance primitives</legend>
+        <label class="builder-check">
+          <input type="checkbox" name="primitive" value="allowlist" checked>
+          <span><strong>allowlist gate</strong> &mdash; only allowlisted addresses may transact</span>
+        </label>
+        <label class="builder-check">
+          <input type="checkbox" name="primitive" value="denylist" checked>
+          <span><strong>denylist gate</strong> &mdash; block sanctioned or frozen addresses</span>
+        </label>
+        <label class="builder-check">
+          <input type="checkbox" name="primitive" value="jurisdiction" checked>
+          <span><strong>jurisdiction gate</strong> &mdash; restrict to permitted jurisdiction codes</span>
+        </label>
+        <label class="builder-check">
+          <input type="checkbox" name="primitive" value="circuit_breaker">
+          <span><strong>circuit breaker</strong> &mdash; emergency stop on trip</span>
+        </label>
+        <label class="builder-check">
+          <input type="checkbox" name="primitive" value="pausable">
+          <span><strong>pausable</strong> &mdash; admin-controlled pause state</span>
+        </label>
+        <label class="builder-check">
+          <input type="checkbox" name="primitive" value="audit_log">
+          <span><strong>audit log</strong> &mdash; record every compliance decision</span>
+        </label>
+      </fieldset>
+      <div class="builder-row">
+        <label class="builder-label" for="builder-admin">Admin address <span class="lookup-hint">(G…, optional)</span></label>
+        <input id="builder-admin" class="lookup-input" type="text" name="admin"
+               placeholder="GABC…XYZ" autocomplete="off" spellcheck="false">
+      </div>
+      <div class="builder-row">
+        <label class="builder-label" for="builder-token">Token contract <span class="lookup-hint">(C…, optional)</span></label>
+        <input id="builder-token" class="lookup-input" type="text" name="token"
+               placeholder="CABC…XYZ" autocomplete="off" spellcheck="false">
+      </div>
+      <div class="builder-row">
+        <label class="builder-label" for="builder-jurisdictions">Permitted jurisdiction codes <span class="lookup-hint">(comma-separated)</span></label>
+        <input id="builder-jurisdictions" class="lookup-input" type="text" name="jurisdictions"
+               placeholder="US, GB, SG" autocomplete="off" spellcheck="false">
+      </div>
+      <div class="builder-row builder-row--actions">
+        <button id="builder-generate-btn" class="btn btn-primary" type="submit">Generate config</button>
+      </div>
+    </form>
+    <div id="builder-output" class="code-wrap" hidden>
+      <button class="copy-btn" type="button" aria-label="Copy generated config to clipboard">Copy</button>
+      <pre class="code" tabindex="0" role="region" aria-label="Generated policy-engine config snippet"><code id="builder-output-code" class="language-json"></code></pre>
+    </div>
+    <p id="builder-empty" class="lookup-note" hidden>Select at least one primitive to generate a config.</p>
   </div>
 </section>
 
@@ -575,6 +644,78 @@ stellar contract deploy \
         isTrippedBtn.textContent = 'is_tripped?';
       }
     });
+  })();
+</script>
+<script>
+  // ── Composition builder (#1019) ──────────────────────────────────────────
+  (() => {
+    const form       = document.getElementById('builder-form');
+    const outputBox  = document.getElementById('builder-output');
+    const outputCode = document.getElementById('builder-output-code');
+    const emptyNote  = document.getElementById('builder-empty');
+    if (!form || !outputBox || !outputCode) return;
+
+    const PRIMITIVE_META = {
+      allowlist:      { contract: 'allowlist-token',      check: 'is_allowed' },
+      denylist:       { contract: 'denylist-gate',        check: 'check' },
+      jurisdiction:   { contract: 'jurisdiction-flag',    check: 'is_permitted_jurisdiction' },
+      circuit_breaker:{ contract: 'circuit-breaker',      check: 'is_tripped' },
+      pausable:       { contract: 'pausable',             check: 'is_paused' },
+      audit_log:      { contract: 'audit-log',            check: 'record_event' },
+    };
+
+    function buildConfig() {
+      const selected = Array.from(form.querySelectorAll('input[name="primitive"]:checked'))
+        .map((el) => el.value);
+      const admin = form.elements.admin.value.trim();
+      const token = form.elements.token.value.trim();
+      const jurisdictions = form.elements.jurisdictions.value
+        .split(',')
+        .map((s) => s.trim().toUpperCase())
+        .filter(Boolean);
+
+      const rules = selected.map((key) => {
+        const meta = PRIMITIVE_META[key];
+        const rule = {
+          primitive: key,
+          contract: meta.contract,
+          check: meta.check,
+        };
+        if (key === 'jurisdiction') rule.allowed_jurisdictions = jurisdictions;
+        return rule;
+      });
+
+      const config = {
+        version: 1,
+        policy_engine: 'policy-engine',
+        admin: admin || '<admin-address>',
+        token: token || '<token-contract-id>',
+        rules,
+      };
+      return { config, selected };
+    }
+
+    function render() {
+      const { config, selected } = buildConfig();
+      if (selected.length === 0) {
+        outputBox.hidden = true;
+        emptyNote.hidden = false;
+        return;
+      }
+      emptyNote.hidden = true;
+      outputCode.textContent = JSON.stringify(config, null, 2);
+      outputBox.hidden = false;
+      if (typeof hljs !== 'undefined') {
+        try { hljs.highlightElement(outputCode); } catch (_) { /* ignore */ }
+      }
+    }
+
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      render();
+    });
+    form.addEventListener('change', render);
+    render();
   })();
 </script>
 </body>
