@@ -213,6 +213,8 @@ Source: `contracts/policy-engine/src/lib.rs`
 | 11 | `PolicyAlreadyExists` | Returned by `create_policy` when the name is already in use. |
 | 12 | `PolicyNotFound` | Returned when no policy with the requested name exists. |
 | 13 | `MaxChecksTooHigh` | Returned by `set_max_checks` for values above [`MAX_CHECKS_HARD_LIMIT`]. |
+| 16 | `CannotRemoveDefaultPolicy` | Returned by `remove_policy` when the default policy is targeted. |
+| 17 | `MaxChecksTooLow` | Returned by `set_max_checks` when the limit is below the policy's current check count. |
 
 ## Examples
 

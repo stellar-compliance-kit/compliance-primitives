@@ -1044,6 +1044,22 @@ data   : { "new_admin": <Address>, "old_admin": <Address> }
 | `old_admin` | `Address` | data | Policy admin before the call |
 | `new_admin` | `Address` | data | Policy admin after the call |
 
+#### `PolicyMaxChecksChanged`
+
+Emitted by `set_max_checks` when a policy's maximum check count changes.
+
+```
+topics : ["policy_max_checks_changed", <policy_id: Symbol>]
+data   : { "admin": <Address>, "old_max_checks": <u32>, "new_max_checks": <u32> }
+```
+
+| Field | Type | Placement | Description |
+|---|---|---|---|
+| `policy_id` | `Symbol` | topic | Id (name) of the policy |
+| `admin` | `Address` | data | Admin that changed the limit |
+| `old_max_checks` | `u32` | data | Previous maximum check count |
+| `new_max_checks` | `u32` | data | New maximum check count |
+
 #### `Paused`
 
 Emitted by `pause`. Nothing is emitted if the engine is already paused.

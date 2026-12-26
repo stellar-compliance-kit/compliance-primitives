@@ -36,7 +36,7 @@ Each named policy has its own admin. Only that policy's admin may mutate the pol
 
 ## Check limits
 
-`set_max_checks` lets the admin configure the maximum number of checks a policy may hold. The value is clamped to `MAX_CHECKS_HARD_LIMIT`, a hard upper bound enforced in code that cannot be exceeded regardless of admin input. Attempts to add checks beyond the effective limit fail.
+`set_max_checks` lets the admin configure the maximum number of checks a policy may hold. The value is bounded by `MAX_CHECKS_HARD_LIMIT` and cannot be lower than the policy's current number of checks. Attempts to add checks beyond the effective limit fail.
 
 ## Policy versioning
 
