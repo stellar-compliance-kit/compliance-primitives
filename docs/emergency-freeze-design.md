@@ -10,6 +10,7 @@ Introduce a small shared `circuit-breaker` contract with three operations:
 
 - `initialize(admin)` sets the administrative key once.
 - `freeze(caller, reason)` flips the breaker to the frozen state. The reason is optional.
+- `freeze_for(caller, ledgers)` freezes the breaker for a time-limited window (automatically expires after `ledgers` ledgers). Later calls never shorten an existing freeze: `freeze_for` always stores `max(requested, existing)`, so a shorter call silently keeps the longer freeze in place.
 - `unfreeze(admin)` restores normal operation.
 - `freeze_history(limit)` returns recent incident records for review.
 

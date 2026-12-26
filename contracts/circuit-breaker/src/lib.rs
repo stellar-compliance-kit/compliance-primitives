@@ -332,8 +332,9 @@ impl CircuitBreaker {
     /// guardian. The freeze lifts automatically once the current ledger
     /// sequence reaches `current + ledgers`, unless extended by another
     /// `freeze_for` call or made permanent with `freeze`. A later
-    /// `freeze_for` never shortens an existing timed freeze. Fails with
-    /// `Error::ZeroDuration` if `ledgers` is zero.
+    /// `freeze_for` never shortens an existing timed freeze: it always stores
+    /// `max(requested, existing)`, so a shorter call silently keeps the longer
+    /// freeze in place. Fails with `Error::ZeroDuration` if `ledgers` is zero.
     pub fn freeze_for(env: Env, caller: Address, ledgers: u32) -> Result<u32, Error> {
         Self::require_admin_or_guardian(&env, &caller)?;
         if ledgers == 0 {

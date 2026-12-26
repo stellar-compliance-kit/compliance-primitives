@@ -307,6 +307,14 @@ pub struct ComplianceOfficerRevoked {
     pub officer: Address,
 }
 
+/// Emitted when `set_subdivision_inheritance` toggles whether a permitted country implies its subdivisions.
+#[contractevent]
+pub struct SubdivisionInheritanceSet {
+    #[topic]
+    pub issuer: Address,
+    pub enabled: bool,
+}
+
 #[contractevent]
 pub struct Paused {
     #[topic]
@@ -743,6 +751,11 @@ impl JurisdictionFlag {
                 .instance()
                 .set(&DataKey::StrictSubdivisions, &true);
         }
+        SubdivisionInheritanceSet {
+            issuer: issuer.clone(),
+            enabled,
+        }
+        .publish(&env);
         Ok(())
     }
 
